@@ -739,6 +739,12 @@ function crearAsistenteVoz() {
     };
 }
 
+// Nombre de archivo: texto en minúsculas, sin acentos, con guiones bajos y sin palabras de enlace (de, del, la…)
+const slugArchivo = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+  .replace(/[^a-z0-9]+/g, " ").trim().split(" ").filter(w => w && !["de", "del", "la", "el", "los", "las"].includes(w)).join("_");
+// tipo_cuenta_cargo_comite_fecha.pdf  (partes vacías se omiten)
+const nombreArchivoReporte = (...partes) => partes.map(slugArchivo).filter(Boolean).concat(new Date().toISOString().slice(0, 10)).join("_") + ".pdf";
+
 // Frase hablada del concepto: evita repetir «concepto» cuando ya empieza con «Pago por concepto de…»
 const conceptoHablado = (c) => /^(pago|cobro|ingreso|gasto)\b/i.test(c) ? `. El concepto es: ${c}` : `, por concepto de ${c}`;
 
@@ -2729,7 +2735,7 @@ async function renderReportes(main) {
             doc.setPage(p); doc.setFontSize(8);
             doc.text(`${p}/${tp}`, doc.internal.pageSize.getWidth() - 20, doc.internal.pageSize.getHeight() - 10);
           }
-          doc.save(`reporte_${tipo.toLowerCase()}_${new Date().toISOString().slice(0, 10)}.pdf`);
+          doc.save(nombreArchivoReporte("reporte_" + nombreTipo, cuentaRep, cuenta.rol, cuenta.comite_nombre));
         });
       } catch (e) {
         avisoGlobal("No se pudo generar el PDF: " + traducirError(e), "error");
@@ -2822,7 +2828,7 @@ function generarReporteEstadoCuentaPDF({ titular, cargo, rol, comite, cuenta, fe
     doc.text(`${p}/${totalPaginas}`, doc.internal.pageSize.getWidth() - 20, doc.internal.pageSize.getHeight() - 10);
   }
 
-  doc.save(`estado_cuenta_${cuenta.toLowerCase().replace(" ", "_")}_${new Date().toISOString().slice(0, 10)}.pdf`);
+  doc.save(nombreArchivoReporte("estado_cuenta", cuenta, rol || cargo, comite));
 }
 
 init();

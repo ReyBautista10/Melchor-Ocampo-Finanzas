@@ -189,6 +189,11 @@ function construirEstadoCuenta(hist, saldoInicial, rango, ciclo) {
 // ============================================================
 // Genera el PDF del reporte (estado de cuenta) con autoTable
 // ============================================================
+// Nombre de archivo: minúsculas, sin acentos, guiones bajos y sin palabras de enlace (de, del, la…)
+const slugArchivo = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+  .replace(/[^a-z0-9]+/g, " ").trim().split(" ").filter(w => w && !["de", "del", "la", "el", "los", "las"].includes(w)).join("_");
+const nombreArchivoReporte = (...partes) => partes.map(slugArchivo).filter(Boolean).concat(new Date().toISOString().slice(0, 10)).join("_") + ".pdf";
+
 function generarReporteEstadoCuentaPDF({ titular, cargo, rol, comite, cuenta, fechaInicioTexto, fechaFinTexto, balanceInicial, filas, directorNombre }) {
   const doc = new window.jspdf.jsPDF({ unit: "mm", format: "letter", orientation: "portrait" });
 
@@ -268,7 +273,7 @@ function generarReporteEstadoCuentaPDF({ titular, cargo, rol, comite, cuenta, fe
     doc.text(`${p}/${totalPaginas}`, doc.internal.pageSize.getWidth() - 20, doc.internal.pageSize.getHeight() - 10);
   }
 
-  doc.save(`estado_cuenta_${cuenta.toLowerCase().replace(" ", "_")}_${new Date().toISOString().slice(0, 10)}.pdf`);
+  doc.save(nombreArchivoReporte("estado_cuenta", cuenta, rol || cargo, comite));
 }
 
 
