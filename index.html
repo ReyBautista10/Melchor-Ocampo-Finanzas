@@ -745,6 +745,17 @@ const slugArchivo = (t) => String(t || "").toLowerCase().normalize("NFD").replac
 // tipo_cuenta_cargo_comite_fecha.pdf  (partes vacías se omiten)
 const nombreArchivoReporte = (...partes) => partes.map(slugArchivo).filter(Boolean).concat(new Date().toISOString().slice(0, 10)).join("_") + ".pdf";
 
+// ---- Permiso de transferencias por usuario (si el SQL aún no se ejecutó, todo sigue habilitado) ----
+async function permisoTransferencias(usuarioId) {
+  try { const r = await sb.rpc("usuario_permite_transferencias", { p_usuario_id: usuarioId }); return r.error ? true : r.data !== false; }
+  catch (e) { return true; }
+}
+async function mapaPermisosTransferencias() {
+  const m = new Map();
+  try { const r = await sb.rpc("usuarios_transferencias_estado"); if (!r.error && r.data) r.data.forEach(x => m.set(x.usuario_id, x.permite !== false)); } catch (e) {}
+  return m;
+}
+
 // Frase hablada del concepto: evita repetir «concepto» cuando ya empieza con «Pago por concepto de…»
 const conceptoHablado = (c) => /^(pago|cobro|ingreso|gasto)\b/i.test(c) ? `. El concepto es: ${c}` : `, por concepto de ${c}`;
 
@@ -1206,10 +1217,12 @@ function renderInicio(main) {
 // ---------- Usuarios ----------
 async function renderUsuarios(main) {
   main.innerHTML = "";
-  const [{ data: usuarios, error: errU }, { data: comitesData }] = await conProgreso("Cargando usuarios…", () => Promise.all([
+  const [{ data: usuarios, error: errU }, { data: comitesData }, permisosTr] = await conProgreso("Cargando usuarios…", () => Promise.all([
     sb.rpc("usuarios_listar", { p_solicitante_id: state.usuario.id }),
     sb.rpc("comites_listar"),
+    mapaPermisosTransferencias(),
   ]));
+  const permiteTr = (id) => permisosTr.get(id) !== false;
   if (errU) { main.innerHTML = errBox(errU.message); return; }
   const comitesLista = comitesData || [];
 
@@ -1234,6 +1247,9 @@ async function renderUsuarios(main) {
     }
 
     if (wrapCaja) wrapCaja.style.display = rol === "Director" ? "none" : "block";
+
+    const wrapTr = document.getElementById(`${prefijo}TransfWrap`);
+    if (wrapTr) wrapTr.style.display = rol === "Director" ? "none" : "block";
 
     const puedeAcreimex = rol === "Tesorero" && comite && comite.maneja_acreimex;
     wrapAcreimex.style.display = puedeAcreimex ? "block" : "none";
@@ -1271,6 +1287,12 @@ async function renderUsuarios(main) {
         <div id="nuAcreimexWrap" style="display:none" class="mb-2">
           <input id="nuSaldoAcreimex" type="number" step="0.01" placeholder="Saldo inicial cuenta Acreimex" class="w-full px-2 py-1.5 rounded-lg text-sm outline-none border" style="border-color:#E1DED5" />
         </div>
+        <div id="nuTransfWrap" class="mb-2 p-2 rounded-lg" style="background:#F4F1EB">
+          <label class="flex items-start gap-2 text-sm cursor-pointer" style="color:${COLOR}">
+            <input id="nuPermiteTransf" type="checkbox" checked class="mt-1" />
+            <span><b>Activar transferencias</b><br><span class="text-xs" style="color:#6C7B8A">Si la desactivas, este cargo solo registrará entradas y salidas (ideal para comités de grupo). Puedes cambiarlo después.</span></span>
+          </label>
+        </div>
         <div id="nuMsg"></div>
         <button id="nuGuardarBtn" class="px-3 py-1.5 rounded-lg text-sm font-bold text-white" style="background:${COLOR}">Crear usuario</button>
       </div>
@@ -1281,7 +1303,7 @@ async function renderUsuarios(main) {
             <div class="flex items-center justify-between gap-2">
               <button class="uEditarBtn text-left flex-1" data-idx="${i}">
                 <p class="text-sm font-semibold" style="color:${COLOR}">${u.nombre_completo} <span class="text-xs font-normal" style="color:#6C7B8A">(${u.usuario})</span></p>
-                <p class="text-xs" style="color:#6C7B8A">${u.rol}${u.comite_nombre ? " · " + u.comite_nombre : ""} · Tel: ${u.telefono}${!u.tiene_password ? " · ⏳ Pendiente de activar" : ""}${!u.activo ? " · INACTIVO" : ""}</p>
+                <p class="text-xs" style="color:#6C7B8A">${u.rol}${u.comite_nombre ? " · " + u.comite_nombre : ""} · Tel: ${u.telefono}${!u.tiene_password ? " · ⏳ Pendiente de activar" : ""}${u.rol !== "Director" && u.rol !== "Super Administrador" && !permiteTr(u.id) ? " · 🚫 Sin transferencias" : ""}${!u.activo ? " · INACTIVO" : ""}</p>
               </button>
               <button class="uEstadoBtn px-2 py-1 rounded-lg text-xs font-semibold" data-id="${u.id}" data-activo="${u.activo}" style="background:${u.activo ? "#F5E4E1" : "#E6F0EA"}; color:${u.activo ? "#B5453A" : "#3F7A5E"}">${u.activo ? "Inhabilitar" : "Reactivar"}</button>
               <button class="uEliminarBtn px-2 py-1 rounded-lg text-xs font-semibold" data-id="${u.id}" data-nombre="${u.nombre_completo}" style="background:#F5E4E1; color:#B5453A">Eliminar</button>
@@ -1308,7 +1330,15 @@ async function renderUsuarios(main) {
     const comiteId = document.getElementById("nuComite").value || null;
     const saldoCaja = Number(document.getElementById("nuSaldoCaja").value) || 0;
     const saldoAcreimex = document.getElementById("nuSaldoAcreimex").value ? Number(document.getElementById("nuSaldoAcreimex").value) : null;
+    const permiteTransfNuevo = rol === "Director" ? true : document.getElementById("nuPermiteTransf").checked;
     if (!usuario || !nombre || !telefono) { msg.innerHTML = errBox("Completa usuario, nombre y teléfono."); return; }
+
+    // Si se desactivaron las transferencias, se guarda justo después del alta
+    async function aplicarPermisoTransferencias(usuarioId) {
+      if (permiteTransfNuevo || !usuarioId) return;
+      const { error } = await sb.rpc("usuario_transferencias_fijar", { p_solicitante_id: state.usuario.id, p_usuario_id: usuarioId, p_permite: false });
+      if (error) avisoGlobal("El usuario se creó, pero no se pudo desactivar sus transferencias: " + traducirError(error) + " Hazlo desde su ficha (toca su nombre).", "error");
+    }
 
     function limpiarFormulario() {
       document.getElementById("nuUsuario").value = "";
@@ -1371,6 +1401,7 @@ async function renderUsuarios(main) {
         return;
       }
 
+      await aplicarPermisoTransferencias(reactivado[0].id);
       await renderUsuarios(main);
       mostrarLinkGenerado(reactivado[0].token_activacion);
       return;
@@ -1389,6 +1420,7 @@ async function renderUsuarios(main) {
     }));
     if (error) { msg.innerHTML = errBox(error.message); return; }
 
+    await aplicarPermisoTransferencias(data[0].id);
     await renderUsuarios(main);
     mostrarLinkGenerado(data[0].token_activacion);
   });
@@ -1419,6 +1451,11 @@ async function renderUsuarios(main) {
         <p class="text-xs mb-2" style="color:#6C7B8A">${u.rol}${u.comite_nombre ? " · " + u.comite_nombre : ""} — el rol y el comité ya no se pueden cambiar aquí (para no dejar huérfano el manejo del dinero); solo el teléfono.</p>
         <label class="block text-xs font-semibold mb-1" style="color:#6C7B8A">Teléfono</label>
         <input id="${prefijo}Telefono" value="${u.telefono}" class="w-full px-2 py-1.5 rounded-lg text-sm mb-2 outline-none border" style="border-color:#E1DED5" />
+        ${u.rol === "Presidente" || u.rol === "Tesorero" ? `
+        <label class="flex items-start gap-2 text-sm cursor-pointer mb-2" style="color:${COLOR}">
+          <input id="${prefijo}PermiteTransf" type="checkbox" ${permiteTr(u.id) ? "checked" : ""} class="mt-1" />
+          <span><b>Transferencias activadas</b><br><span class="text-xs" style="color:#6C7B8A">Desactivadas: solo registra entradas y salidas, y tampoco puede recibir transferencias.</span></span>
+        </label>` : ""}
         <div id="${prefijo}Msg"></div>
         <button id="${prefijo}GuardarBtn" class="px-3 py-1.5 rounded-lg text-sm font-bold text-white" style="background:${COLOR}">Guardar cambios</button>
       </div>`;
@@ -1432,6 +1469,11 @@ async function renderUsuarios(main) {
         p_telefono: document.getElementById(`${prefijo}Telefono`).value.trim(),
       }));
       if (error) { msg.innerHTML = errBox(error.message); return; }
+      const chk = document.getElementById(`${prefijo}PermiteTransf`);
+      if (chk && chk.checked !== permiteTr(u.id)) {
+        const r2 = await conProgreso("Guardando permiso de transferencias…", () => sb.rpc("usuario_transferencias_fijar", { p_solicitante_id: state.usuario.id, p_usuario_id: u.id, p_permite: chk.checked }));
+        if (r2.error) { msg.innerHTML = errBox(traducirError(r2.error)); return; }
+      }
       renderUsuarios(main);
     });
   }));
@@ -1616,6 +1658,7 @@ async function renderCaja(main) {
   if (errMovs) { main.innerHTML = errBox(traducirError(errMovs) + " (¿ya ejecutaste el SQL de mis_movimientos_filtrar?)"); return; }
 
   const cuenta = cuentaData[0];
+  const permiteTransf = await permisoTransferencias(state.usuario.id);
   let movimientos = movsData || [];
   let estFiltro = { modo: "completo" };
   let msgFiltro = "";
@@ -1645,9 +1688,9 @@ async function renderCaja(main) {
         <div class="flex gap-2 mb-2">
           <button id="btnNuevaEntrada" class="flex-1 py-2 rounded-lg text-sm font-bold text-white" style="background:#3F7A5E">+ Entrada</button>
           <button id="btnNuevaSalida" ${puedeSalida ? "" : "disabled"} class="flex-1 py-2 rounded-lg text-sm font-bold text-white" style="background:${puedeSalida ? "#B5453A" : "#B9C3CC"}; ${puedeSalida ? "" : "cursor:not-allowed"}">− Salida${puedeSalida ? "" : " (sin saldo)"}</button>
-          <button id="btnNuevaTransferencia" ${puedeTransferir ? "" : "disabled"} class="flex-1 py-2 rounded-lg text-sm font-bold text-white" style="background:${puedeTransferir ? COLOR : "#B9C3CC"}; ${puedeTransferir ? "" : "cursor:not-allowed"}">🔁 Transferir${puedeTransferir ? "" : " (sin saldo)"}</button>
+          ${permiteTransf ? `<button id="btnNuevaTransferencia" ${puedeTransferir ? "" : "disabled"} class="flex-1 py-2 rounded-lg text-sm font-bold text-white" style="background:${puedeTransferir ? COLOR : "#B9C3CC"}; ${puedeTransferir ? "" : "cursor:not-allowed"}">🔁 Transferir${puedeTransferir ? "" : " (sin saldo)"}</button>` : ""}
         </div>
-        ${tieneAcreimex ? `<button id="btnAutoTransferencia" ${puedeSalida ? "" : "disabled"} class="text-xs underline mb-4" style="color:${puedeSalida ? COLOR : "#B9C3CC"}">Transferir entre mis 2 cuentas (Caja chica ↔ Acreimex)${puedeSalida ? "" : " (sin saldo)"}</button>` : ""}
+        ${tieneAcreimex && permiteTransf ? `<button id="btnAutoTransferencia" ${puedeSalida ? "" : "disabled"} class="text-xs underline mb-4" style="color:${puedeSalida ? COLOR : "#B9C3CC"}">Transferir entre mis 2 cuentas (Caja chica ↔ Acreimex)${puedeSalida ? "" : " (sin saldo)"}</button>` : ""}
 
         <div id="formMovWrap"></div>
 
@@ -1686,7 +1729,8 @@ async function renderCaja(main) {
     const btnVoz = document.getElementById("btnVoz");
     if (btnVoz) btnVoz.addEventListener("click", abrirAsistenteVoz);
     document.getElementById("btnNuevaSalida").addEventListener("click", () => { if (puedeSalida) mostrarFormMovimiento("Salida"); });
-    document.getElementById("btnNuevaTransferencia").addEventListener("click", () => { if (puedeTransferir) mostrarFormTransferencia(); });
+    const btnTr = document.getElementById("btnNuevaTransferencia");
+    if (btnTr) btnTr.addEventListener("click", () => { if (puedeTransferir) mostrarFormTransferencia(); });
     const btnAuto = document.getElementById("btnAutoTransferencia");
     if (btnAuto) btnAuto.addEventListener("click", () => { if (puedeSalida) mostrarFormAutoTransferencia(); });
 
@@ -1823,7 +1867,8 @@ async function renderCaja(main) {
     async function cargarPersonas() {
       if (personas) return personas;
       const { data, error } = await conProgreso("Cargando destinatarios…", () => sb.rpc("usuarios_transferibles_listar"));
-      personas = error ? [] : (data || []).filter(u => u.id !== state.usuario.id);
+      const permisos = await mapaPermisosTransferencias();
+      personas = error ? [] : (data || []).filter(u => u.id !== state.usuario.id && permisos.get(u.id) !== false);
       return personas;
     }
     // Decide si la transferencia es entre mis cuentas o a otra persona y localiza al destinatario
@@ -1907,6 +1952,10 @@ async function renderCaja(main) {
           if (q.cancelar) { await decir("Cancelado. No se guardó nada."); cerrar(); return; }
           d.tipo = VOZ.interpretar(q.texto).tipo || (/entrada|ingreso/.test(VOZ.norm(q.texto)) ? "Entrada" : null);
           if (!d.tipo) { await decir("No entendí el tipo de movimiento."); continue; }
+        }
+        if (d.tipo === "Transferencia" && !permiteTransf) {
+          await decir("Tu cargo no tiene habilitadas las transferencias. Solo puedes registrar entradas y salidas.");
+          cerrar(); return;
         }
         if (d.tipo === "Transferencia") {
           const rr = await resolverTransferencia(d, r);
@@ -2089,7 +2138,8 @@ async function renderCaja(main) {
 
     const { data: destinatarios, error: errDest } = await conProgreso("Cargando destinatarios…", () => sb.rpc("usuarios_transferibles_listar"));
     if (errDest) { wrap.innerHTML = errBox(errDest.message); return; }
-    const lista = (destinatarios || []).filter(d => d.id !== state.usuario.id);
+    const permisos = await mapaPermisosTransferencias();
+    const lista = (destinatarios || []).filter(d => d.id !== state.usuario.id && permisos.get(d.id) !== false);
 
     wrap.innerHTML = `
       <div class="p-4 rounded-xl bg-white border mb-4" style="border-color:#E1DED5">
@@ -2579,6 +2629,7 @@ async function renderReportes(main) {
   if (errCuenta) { main.innerHTML = errBox(errCuenta.message); return; }
   const cuenta = cuentaData[0];
   const tieneAcreimex = cuenta.saldo_acreimex !== null;
+  const permiteTransf = await permisoTransferencias(state.usuario.id);
   let opcion = "estado";
   let estPeriodo = { modo: "completo" };
   let ciclos = [];
@@ -2615,7 +2666,7 @@ async function renderReportes(main) {
           <select id="repTipo" class="w-full px-3 py-2 rounded-lg text-sm mb-3 outline-none border" style="border-color:#E1DED5">
             <option value="Entrada">Entradas</option>
             <option value="Salida">Salidas</option>
-            <option value="Transferencia">Transferencias</option>
+            ${permiteTransf ? `<option value="Transferencia">Transferencias</option>` : ""}
           </select>` : ""}
           ${periodoControlesHTML("rep", "Completo (desde el primer movimiento)", estPeriodo)}
           <div id="repMsg" class="mt-2"></div>
