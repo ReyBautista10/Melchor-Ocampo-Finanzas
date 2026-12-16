@@ -1567,6 +1567,18 @@ async function renderCooperaciones(main) {
     </div>`;
   const enlazarPestanas = () => main.querySelectorAll(".pestanaCoop").forEach(b => b.addEventListener("click", () => { vista = b.dataset.v; aviso = ""; mostrar(); }));
 
+  // Semáforo: verde = completo, amarillo = incompleto, rojo = sin aportar.
+  // En cooperaciones parciales no hay total que completar: verde = ya aportó, rojo = sin aportar.
+  const SEM = { verde: ["#3F7A5E", "#E3F1E9"], amarillo: ["#8A6100", "#FDF1D2"], rojo: ["#B5453A", "#F8E1DE"] };
+  function semaforo(c, total) {
+    total = Number(total) || 0;
+    if (total <= 0.004) return { k: "rojo", txt: "Sin aportar" };
+    if (c.tipo === "parcial") return { k: "verde", txt: "Ya aportó" };
+    return total + 0.004 >= Number(c.monto) ? { k: "verde", txt: "Completo" } : { k: "amarillo", txt: "Incompleto" };
+  }
+  const puntoSem = (k) => `<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${SEM[k][0]}"></span>`;
+  const etiquetaSem = (sm) => `<span class="text-xs font-semibold px-2 py-0.5 rounded-full whitespace-nowrap" style="background:${SEM[sm.k][1]}; color:${SEM[sm.k][0]}">${sm.txt}</span>`;
+
   async function mostrar() {
     if (vista === "alumnos") return pintarAlumnos();
     if (vista === "detalle") return pintarDetalle();
@@ -1578,6 +1590,12 @@ async function renderCooperaciones(main) {
     const { data, error } = await conProgreso("Cargando cooperaciones…", () => sb.rpc("cooperaciones_listar", { p_usuario_id: uid }));
     if (error) { main.innerHTML = errBox(traducirError(error)); return; }
     const lista = data || [];
+    const conteos = await Promise.all(lista.map(async (c) => {
+      const r = await sb.rpc("cooperacion_alumnos", { p_usuario_id: uid, p_cooperacion_id: c.id });
+      const n = { verde: 0, amarillo: 0, rojo: 0 };
+      if (!r.error) (r.data || []).forEach(a => { n[semaforo(c, a.total_pagado).k]++; });
+      return r.error ? null : n;
+    }));
     main.innerHTML = `
       <h2 class="text-lg font-bold mb-3" style="color:${COLOR}">Cooperaciones</h2>
       <div class="max-w-2xl">
@@ -1604,6 +1622,12 @@ async function renderCooperaciones(main) {
                   <p class="text-xs" style="color:#6C7B8A">${c.tipo === "parcial" ? "Parcial · cuota de " + dinero(c.monto) + " por pago (sin límite)" : "Final · " + dinero(c.monto) + " por alumno (máximo)"}</p>
                   <p class="text-xs" style="color:#3F7A5E">Enviado a caja chica: ${dinero(c.recaudado)}</p>
                   ${Number(c.por_guardar) > 0 ? `<p class="text-xs font-semibold" style="color:#8A6100">Por guardar: ${dinero(c.por_guardar)} (${c.pagos_por_guardar} pago${c.pagos_por_guardar === 1 ? "" : "s"})</p>` : ""}
+                  ${conteos[i] ? `<div class="flex flex-wrap gap-x-3 gap-y-1 mt-2 text-xs" style="color:#1C2B3A">
+                    ${c.tipo === "parcial" ? "" : `<span class="inline-flex items-center gap-1">${puntoSem("verde")} <b>${conteos[i].verde}</b> completo${conteos[i].verde === 1 ? "" : "s"}</span>
+                    <span class="inline-flex items-center gap-1">${puntoSem("amarillo")} <b>${conteos[i].amarillo}</b> incompleto${conteos[i].amarillo === 1 ? "" : "s"}</span>`}
+                    ${c.tipo === "parcial" ? `<span class="inline-flex items-center gap-1">${puntoSem("verde")} <b>${conteos[i].verde}</b> ya aportaron</span>` : ""}
+                    <span class="inline-flex items-center gap-1">${puntoSem("rojo")} <b>${conteos[i].rojo}</b> sin aportar</span>
+                  </div>` : ""}
                 </div>
                 <div class="flex flex-col gap-1">
                   <button class="coopAbrir px-3 py-1.5 rounded-lg text-xs font-bold text-white" data-i="${i}" style="background:${COLOR}">${c.activa ? "Registrar pagos" : "Ver"}</button>
@@ -1718,19 +1742,26 @@ async function renderCooperaciones(main) {
         <h2 class="text-lg font-bold" style="color:${COLOR}">${esc(coop.concepto)}</h2>
         <p class="text-xs mb-3" style="color:#6C7B8A">${parcial ? "Cooperación parcial · cuota de " + dinero(coop.monto) + " por pago (sin límite)" : "Cooperación final · " + dinero(coop.monto) + " por alumno (máximo)"}${coop.activa ? "" : " · CERRADA (solo consulta)"}</p>
         ${aviso}
+        ${alumnos.length ? (() => { const n = { verde: 0, amarillo: 0, rojo: 0 }; alumnos.forEach(a => n[semaforo(coop, a.total_pagado).k]++); return `
+        <div class="flex flex-wrap gap-x-4 gap-y-1 mb-3 text-xs" style="color:#1C2B3A">
+          <span class="inline-flex items-center gap-1">${puntoSem("verde")} <b>${n.verde}</b> ${parcial ? "ya aportaron" : "completos"}</span>
+          ${parcial ? "" : `<span class="inline-flex items-center gap-1">${puntoSem("amarillo")} <b>${n.amarillo}</b> incompletos</span>`}
+          <span class="inline-flex items-center gap-1">${puntoSem("rojo")} <b>${n.rojo}</b> sin aportar</span>
+        </div>`; })() : ""}
         <div class="space-y-2 mb-4">
           ${alumnos.length === 0 ? `<p class="text-sm" style="color:#6C7B8A">Primero agrega a los alumnos en la pestaña «Alumnos».</p>` : alumnos.map((a, i) => {
             const mios = pagos.filter(p => p.alumno_id === a.alumno_id);
             const falta = Math.max(0, Number(coop.monto) - Number(a.total_pagado));
             const completo = !parcial && falta <= 0.004;
+            const sm = semaforo(coop, a.total_pagado);
             const estado = Number(a.total_pagado) > 0
               ? "Lleva " + dinero(a.total_pagado) + (parcial ? "" : (completo ? " · ✓ completo" : " · falta " + dinero(falta))) + (Number(a.por_guardar) > 0 ? " (por guardar " + dinero(a.por_guardar) + ")" : "")
               : "Sin pagos";
             return `
-            <div class="p-2 rounded-lg bg-white border" style="border-color:#E1DED5">
+            <div class="p-2 rounded-lg bg-white border" style="border-color:#E1DED5; border-left:5px solid ${SEM[sm.k][0]}">
               <div class="flex items-center justify-between gap-2">
                 <div class="min-w-0">
-                  <p class="text-sm" style="color:#1C2B3A">${esc(a.nombre)}</p>
+                  <p class="text-sm" style="color:#1C2B3A">${esc(a.nombre)} ${etiquetaSem(sm)}</p>
                   <p class="text-xs" style="color:${Number(a.total_pagado) > 0 ? "#3F7A5E" : "#6C7B8A"}">${estado}</p>
                 </div>
                 ${coop.activa && !completo ? `<input type="number" step="0.01" min="0" inputmode="decimal" class="pagoInput px-2 py-1.5 rounded-lg text-sm outline-none border text-right" style="border-color:#E1DED5; width:6.5rem" placeholder="${(parcial ? Number(coop.monto) : falta).toFixed(2)}" data-i="${i}" />` : ""}
