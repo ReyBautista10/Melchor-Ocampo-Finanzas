@@ -1815,7 +1815,8 @@ async function renderCooperaciones(main) {
       if (q.error) { aviso = errBox(traducirError(q.error)); pintarDetalle(); return; }
       const t = q.data && q.data[0] ? Number(q.data[0].total) : totalPend;
       aviso = okBox(`Listo. Se registró una entrada de ${dinero(t)} en tu caja chica por «${coop.concepto}», con el detalle de cada alumno en los comentarios.`);
-      pintarDetalle();
+      vista = "cooperaciones"; coop = null;
+      mostrar();
     });
   }
 
