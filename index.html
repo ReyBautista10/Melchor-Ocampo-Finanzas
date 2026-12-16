@@ -92,6 +92,7 @@ function pdfFirma(doc, x, ancho, y, etiqueta, lineas) {
 
 const state = {
   usuario: null, // { id, nombre_completo, rol, comite_id, comite_nombre }
+  permisos: { listaAlumnos: false }, // secciones opcionales habilitadas por el Director
 };
 
 const app = document.getElementById("app");
@@ -882,7 +883,7 @@ async function init() {
   const guardado = sessionStorage.getItem("comite_usuario");
   if (guardado) {
     state.usuario = JSON.parse(guardado);
-    renderApp(); // siempre abre en INICIO
+    cargarPermisos().then(() => renderApp()); // siempre abre en INICIO
   } else {
     renderLogin();
   }
@@ -957,6 +958,7 @@ async function iniciarSesion() {
   state.usuario = data[0];
   sessionStorage.setItem("comite_usuario", JSON.stringify(state.usuario));
   await cargarCicloActual();
+  await cargarPermisos();
   renderApp(); // siempre abre en INICIO
 }
 
@@ -1123,6 +1125,8 @@ const MENU = [
     desc: "Aquí aparecen los enlaces pendientes para activar cuentas nuevas o recuperar contraseñas. Con un botón los envías por WhatsApp al número registrado de cada usuario." },
   { id: "caja", label: "Mi caja", roles: ["Presidente", "Tesorero"],
     desc: "Consulta tu saldo, registra entradas, salidas y transferencias, y revisa o descarga los comprobantes de tus movimientos." },
+  { id: "cooperaciones", label: "Cooperaciones", roles: ["Presidente", "Tesorero"], requiere: "listaAlumnos",
+    desc: "Lista de alumnos del grupo: crea cooperaciones o cobros, registra el pago de cada alumno y envía el total recaudado a tu caja chica como una entrada, con el detalle de quién aportó cuánto." },
   { id: "reportes", label: "Reportes", roles: ["Presidente", "Tesorero"],
     desc: "Genera tu estado de cuenta en PDF o el total de un tipo de movimiento (entradas, salidas o transferencias) por periodo." },
   { id: "ciclos", label: "Ciclo escolar", roles: ["Super Administrador", "Director"],
@@ -1135,7 +1139,7 @@ const MENU = [
 
 function renderApp(seccion) {
   const activa = seccion || "inicio"; // al iniciar sesión siempre se abre INICIO
-  const menuVisible = MENU.filter(m => m.roles.includes(state.usuario.rol));
+  const menuVisible = MENU.filter(m => m.roles.includes(state.usuario.rol) && (!m.requiere || (state.permisos && state.permisos[m.requiere])));
 
   app.innerHTML = `
     <div class="min-h-screen">
@@ -1171,6 +1175,7 @@ function renderApp(seccion) {
   if (activa === "comites") return renderComites(main);
   if (activa === "solicitudes") return renderSolicitudes(main);
   if (activa === "caja") return renderCaja(main);
+  if (activa === "cooperaciones") return renderCooperaciones(main);
   if (activa === "reportes") return renderReportes(main);
   if (activa === "ciclos") return renderCiclos(main);
   if (activa === "transparencia") return renderTransparencia(main);
@@ -1179,7 +1184,7 @@ function renderApp(seccion) {
 
 function renderInicio(main) {
   const u = state.usuario;
-  const secciones = MENU.filter(m => m.id !== "inicio" && m.roles.includes(u.rol));
+  const secciones = MENU.filter(m => m.id !== "inicio" && m.roles.includes(u.rol) && (!m.requiere || (state.permisos && state.permisos[m.requiere])));
   const inicio = MENU.find(m => m.id === "inicio");
 
   main.innerHTML = `
@@ -1217,12 +1222,14 @@ function renderInicio(main) {
 // ---------- Usuarios ----------
 async function renderUsuarios(main) {
   main.innerHTML = "";
-  const [{ data: usuarios, error: errU }, { data: comitesData }, permisosTr] = await conProgreso("Cargando usuarios…", () => Promise.all([
+  const [{ data: usuarios, error: errU }, { data: comitesData }, permisosTr, permisosLista] = await conProgreso("Cargando usuarios…", () => Promise.all([
     sb.rpc("usuarios_listar", { p_solicitante_id: state.usuario.id }),
     sb.rpc("comites_listar"),
     mapaPermisosTransferencias(),
+    mapaListaAlumnos(),
   ]));
   const permiteTr = (id) => permisosTr.get(id) !== false;
+  const permiteLista = (id) => permisosLista.get(id) === true;
   if (errU) { main.innerHTML = errBox(errU.message); return; }
   const comitesLista = comitesData || [];
 
@@ -1250,6 +1257,8 @@ async function renderUsuarios(main) {
 
     const wrapTr = document.getElementById(`${prefijo}TransfWrap`);
     if (wrapTr) wrapTr.style.display = rol === "Director" ? "none" : "block";
+    const wrapLista = document.getElementById(`${prefijo}ListaWrap`);
+    if (wrapLista) wrapLista.style.display = rol === "Director" ? "none" : "block";
 
     const puedeAcreimex = rol === "Tesorero" && comite && comite.maneja_acreimex;
     wrapAcreimex.style.display = puedeAcreimex ? "block" : "none";
@@ -1293,6 +1302,12 @@ async function renderUsuarios(main) {
             <span><b>Activar transferencias</b><br><span class="text-xs" style="color:#6C7B8A">Si la desactivas, este cargo solo registrará entradas y salidas (ideal para comités de grupo). Puedes cambiarlo después.</span></span>
           </label>
         </div>
+        <div id="nuListaWrap" class="mb-2 p-2 rounded-lg" style="background:#F4F1EB">
+          <label class="flex items-start gap-2 text-sm cursor-pointer" style="color:${COLOR}">
+            <input id="nuPermiteLista" type="checkbox" class="mt-1" />
+            <span><b>Activar lista de alumnos y cooperaciones</b><br><span class="text-xs" style="color:#6C7B8A">Para comités de grupo: crea cobros o cooperaciones, registra el pago de cada alumno y envía el total a caja chica. Puedes cambiarlo después.</span></span>
+          </label>
+        </div>
         <div id="nuMsg"></div>
         <button id="nuGuardarBtn" class="px-3 py-1.5 rounded-lg text-sm font-bold text-white" style="background:${COLOR}">Crear usuario</button>
       </div>
@@ -1303,7 +1318,7 @@ async function renderUsuarios(main) {
             <div class="flex items-center justify-between gap-2">
               <button class="uEditarBtn text-left flex-1" data-idx="${i}">
                 <p class="text-sm font-semibold" style="color:${COLOR}">${u.nombre_completo} <span class="text-xs font-normal" style="color:#6C7B8A">(${u.usuario})</span></p>
-                <p class="text-xs" style="color:#6C7B8A">${u.rol}${u.comite_nombre ? " · " + u.comite_nombre : ""} · Tel: ${u.telefono}${!u.tiene_password ? " · ⏳ Pendiente de activar" : ""}${u.rol !== "Director" && u.rol !== "Super Administrador" && !permiteTr(u.id) ? " · 🚫 Sin transferencias" : ""}${!u.activo ? " · INACTIVO" : ""}</p>
+                <p class="text-xs" style="color:#6C7B8A">${u.rol}${u.comite_nombre ? " · " + u.comite_nombre : ""} · Tel: ${u.telefono}${!u.tiene_password ? " · ⏳ Pendiente de activar" : ""}${u.rol !== "Director" && u.rol !== "Super Administrador" && !permiteTr(u.id) ? " · 🚫 Sin transferencias" : ""}${(u.rol === "Presidente" || u.rol === "Tesorero") && permiteLista(u.id) ? " · 📋 Lista de alumnos" : ""}${!u.activo ? " · INACTIVO" : ""}</p>
               </button>
               <button class="uEstadoBtn px-2 py-1 rounded-lg text-xs font-semibold" data-id="${u.id}" data-activo="${u.activo}" style="background:${u.activo ? "#F5E4E1" : "#E6F0EA"}; color:${u.activo ? "#B5453A" : "#3F7A5E"}">${u.activo ? "Inhabilitar" : "Reactivar"}</button>
               <button class="uEliminarBtn px-2 py-1 rounded-lg text-xs font-semibold" data-id="${u.id}" data-nombre="${u.nombre_completo}" style="background:#F5E4E1; color:#B5453A">Eliminar</button>
@@ -1331,13 +1346,20 @@ async function renderUsuarios(main) {
     const saldoCaja = Number(document.getElementById("nuSaldoCaja").value) || 0;
     const saldoAcreimex = document.getElementById("nuSaldoAcreimex").value ? Number(document.getElementById("nuSaldoAcreimex").value) : null;
     const permiteTransfNuevo = rol === "Director" ? true : document.getElementById("nuPermiteTransf").checked;
+    const permiteListaNuevo = rol === "Director" ? false : document.getElementById("nuPermiteLista").checked;
     if (!usuario || !nombre || !telefono) { msg.innerHTML = errBox("Completa usuario, nombre y teléfono."); return; }
 
     // Si se desactivaron las transferencias, se guarda justo después del alta
     async function aplicarPermisoTransferencias(usuarioId) {
-      if (permiteTransfNuevo || !usuarioId) return;
-      const { error } = await sb.rpc("usuario_transferencias_fijar", { p_solicitante_id: state.usuario.id, p_usuario_id: usuarioId, p_permite: false });
-      if (error) avisoGlobal("El usuario se creó, pero no se pudo desactivar sus transferencias: " + traducirError(error) + " Hazlo desde su ficha (toca su nombre).", "error");
+      if (!usuarioId) return;
+      if (!permiteTransfNuevo) {
+        const { error } = await sb.rpc("usuario_transferencias_fijar", { p_solicitante_id: state.usuario.id, p_usuario_id: usuarioId, p_permite: false });
+        if (error) avisoGlobal("El usuario se creó, pero no se pudo desactivar sus transferencias: " + traducirError(error) + " Hazlo desde su ficha (toca su nombre).", "error");
+      }
+      if (permiteListaNuevo) {
+        const { error } = await sb.rpc("usuario_lista_alumnos_fijar", { p_solicitante_id: state.usuario.id, p_usuario_id: usuarioId, p_permite: true });
+        if (error) avisoGlobal("El usuario se creó, pero no se pudo activar su lista de alumnos: " + traducirError(error) + " Hazlo desde su ficha (toca su nombre).", "error");
+      }
     }
 
     function limpiarFormulario() {
@@ -1456,6 +1478,11 @@ async function renderUsuarios(main) {
           <input id="${prefijo}PermiteTransf" type="checkbox" ${permiteTr(u.id) ? "checked" : ""} class="mt-1" />
           <span><b>Transferencias activadas</b><br><span class="text-xs" style="color:#6C7B8A">Desactivadas: solo registra entradas y salidas, y tampoco puede recibir transferencias.</span></span>
         </label>` : ""}
+        ${u.rol === "Presidente" || u.rol === "Tesorero" ? `
+        <label class="flex items-start gap-2 text-sm cursor-pointer mb-2" style="color:${COLOR}">
+          <input id="${prefijo}PermiteLista" type="checkbox" ${permiteLista(u.id) ? "checked" : ""} class="mt-1" />
+          <span><b>Lista de alumnos y cooperaciones</b><br><span class="text-xs" style="color:#6C7B8A">Activada: aparece la sección «Cooperaciones» para registrar pagos por alumno.</span></span>
+        </label>` : ""}
         <div id="${prefijo}Msg"></div>
         <button id="${prefijo}GuardarBtn" class="px-3 py-1.5 rounded-lg text-sm font-bold text-white" style="background:${COLOR}">Guardar cambios</button>
       </div>`;
@@ -1474,9 +1501,283 @@ async function renderUsuarios(main) {
         const r2 = await conProgreso("Guardando permiso de transferencias…", () => sb.rpc("usuario_transferencias_fijar", { p_solicitante_id: state.usuario.id, p_usuario_id: u.id, p_permite: chk.checked }));
         if (r2.error) { msg.innerHTML = errBox(traducirError(r2.error)); return; }
       }
+      const chkL = document.getElementById(`${prefijo}PermiteLista`);
+      if (chkL && chkL.checked !== permiteLista(u.id)) {
+        const r3 = await conProgreso("Guardando permiso de lista de alumnos…", () => sb.rpc("usuario_lista_alumnos_fijar", { p_solicitante_id: state.usuario.id, p_usuario_id: u.id, p_permite: chkL.checked }));
+        if (r3.error) { msg.innerHTML = errBox(traducirError(r3.error)); return; }
+      }
       renderUsuarios(main);
     });
   }));
+}
+
+// ---------- Cooperaciones y lista de alumnos (solo usuarios con la opción habilitada) ----------
+// Ventana flotante reutilizable. Regresa "ok", "extra" o "cancelar".
+function modalConfirmar({ titulo, filas = [], ok = "Confirmar", cancelar = "Cancelar", extra = null, soloInfo = false }) {
+  return new Promise((resolve) => {
+    const m = document.createElement("div");
+    m.className = "fixed inset-0 z-50 flex items-center justify-center p-4";
+    m.style.background = "rgba(28,43,58,0.6)";
+    m.innerHTML = `
+      <div class="rounded-2xl p-5 bg-white w-full max-w-sm">
+        <p class="text-base font-bold mb-3" style="color:${COLOR}">${esc(titulo)}</p>
+        <div class="p-3 rounded-lg mb-4 text-sm" style="background:#F4F1EB">
+          ${filas.map(f => `<p class="mb-1"><span style="color:#6C7B8A">${esc(f[0])}:</span> <b>${esc(f[1])}</b></p>`).join("")}
+        </div>
+        <div class="flex gap-2 flex-wrap">
+          ${soloInfo ? "" : `<button data-r="ok" class="flex-1 py-2 rounded-lg text-sm font-bold text-white" style="background:#3F7A5E; min-width:6rem">${esc(ok)}</button>`}
+          ${extra ? `<button data-r="extra" class="flex-1 py-2 rounded-lg text-sm font-bold text-white" style="background:#B5453A; min-width:6rem">${esc(extra)}</button>` : ""}
+          <button data-r="cancelar" class="flex-1 py-2 rounded-lg text-sm font-semibold" style="background:#F4F1EB; color:${COLOR}; min-width:6rem">${esc(soloInfo ? "Cerrar" : cancelar)}</button>
+        </div>
+      </div>`;
+    document.body.appendChild(m);
+    const fin = (r) => { m.remove(); resolve(r); };
+    m.querySelectorAll("button").forEach(b => b.addEventListener("click", () => fin(b.dataset.r)));
+  });
+}
+
+async function cargarPermisos() {
+  state.permisos = { listaAlumnos: false };
+  try {
+    const r = await sb.rpc("usuario_permite_lista_alumnos", { p_usuario_id: state.usuario.id });
+    state.permisos.listaAlumnos = !r.error && r.data === true;
+  } catch (e) { /* si el SQL aún no se ejecutó, la sección simplemente no aparece */ }
+}
+
+async function mapaListaAlumnos() {
+  const m = new Map();
+  try { const r = await sb.rpc("usuarios_lista_alumnos_estado"); if (!r.error && r.data) r.data.forEach(x => m.set(x.usuario_id, x.permite === true)); } catch (e) {}
+  return m;
+}
+
+async function renderCooperaciones(main) {
+  if (!state.permisos || !state.permisos.listaAlumnos) { main.innerHTML = errBox("Tu usuario no tiene habilitada esta sección."); return; }
+  const uid = state.usuario.id;
+  const dinero = (n) => "$" + Number(n).toLocaleString("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const fechaHora = (f) => new Date(f).toLocaleString("es-MX", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  let vista = "cooperaciones"; // cooperaciones | alumnos | detalle
+  let coop = null;             // cooperación abierta en el detalle
+  let aviso = "";
+
+  const pestanas = () => `
+    <div class="flex gap-1 mb-4">
+      ${[["cooperaciones", "Cooperaciones"], ["alumnos", "Alumnos"]].map(([id, t]) => `
+        <button class="pestanaCoop px-3 py-1.5 rounded-lg text-sm font-semibold" data-v="${id}"
+          style="background:${(vista === id || (vista === "detalle" && id === "cooperaciones")) ? COLOR : "#fff"}; color:${(vista === id || (vista === "detalle" && id === "cooperaciones")) ? "#fff" : COLOR}; border:1px solid #E1DED5">${t}</button>`).join("")}
+    </div>`;
+  const enlazarPestanas = () => main.querySelectorAll(".pestanaCoop").forEach(b => b.addEventListener("click", () => { vista = b.dataset.v; aviso = ""; mostrar(); }));
+
+  async function mostrar() {
+    if (vista === "alumnos") return pintarAlumnos();
+    if (vista === "detalle") return pintarDetalle();
+    return pintarCooperaciones();
+  }
+
+  // ----- Lista de cooperaciones -----
+  async function pintarCooperaciones() {
+    const { data, error } = await conProgreso("Cargando cooperaciones…", () => sb.rpc("cooperaciones_listar", { p_usuario_id: uid }));
+    if (error) { main.innerHTML = errBox(traducirError(error)); return; }
+    const lista = data || [];
+    main.innerHTML = `
+      <h2 class="text-lg font-bold mb-3" style="color:${COLOR}">Cooperaciones</h2>
+      <div class="max-w-2xl">
+        ${pestanas()}
+        ${aviso}
+        <div class="p-4 rounded-xl bg-white border mb-4" style="border-color:#E1DED5">
+          <p class="text-sm font-semibold mb-2" style="color:${COLOR}">Nueva cooperación o cobro</p>
+          <input id="cpConcepto" placeholder="Concepto (ej. Taquiza del convivio de fin de año)" class="w-full px-3 py-2 rounded-lg text-sm mb-2 outline-none border" style="border-color:#E1DED5" />
+          <input id="cpMonto" type="number" step="0.01" min="0" inputmode="decimal" placeholder="Monto por alumno" class="w-full px-3 py-2 rounded-lg text-sm mb-2 outline-none border" style="border-color:#E1DED5" />
+          <div id="cpMsg"></div>
+          <button id="cpCrear" class="px-3 py-1.5 rounded-lg text-sm font-bold text-white" style="background:${COLOR}">Crear cooperación</button>
+        </div>
+        <div class="space-y-2">
+          ${lista.length === 0 ? `<p class="text-sm" style="color:#6C7B8A">Todavía no has creado cooperaciones.</p>` : lista.map((c, i) => `
+            <div class="p-3 rounded-xl bg-white border" style="border-color:#E1DED5; ${c.activa ? "" : "opacity:0.6"}">
+              <div class="flex items-start justify-between gap-2">
+                <div>
+                  <p class="text-sm font-semibold" style="color:${COLOR}">${esc(c.concepto)}${c.activa ? "" : " · CERRADA"}</p>
+                  <p class="text-xs" style="color:#6C7B8A">Monto: ${dinero(c.monto)} por alumno</p>
+                  <p class="text-xs" style="color:#3F7A5E">Enviado a caja chica: ${dinero(c.recaudado)}</p>
+                  ${Number(c.por_guardar) > 0 ? `<p class="text-xs font-semibold" style="color:#8A6100">Por guardar: ${dinero(c.por_guardar)} (${c.pagos_por_guardar} pago${c.pagos_por_guardar === 1 ? "" : "s"})</p>` : ""}
+                </div>
+                <div class="flex flex-col gap-1">
+                  <button class="coopAbrir px-3 py-1.5 rounded-lg text-xs font-bold text-white" data-i="${i}" style="background:${COLOR}">${c.activa ? "Registrar pagos" : "Ver"}</button>
+                  <button class="coopEstado px-3 py-1 rounded-lg text-xs font-semibold" data-i="${i}" style="background:#F4F1EB; color:${COLOR}">${c.activa ? "Cerrar" : "Reabrir"}</button>
+                </div>
+              </div>
+            </div>`).join("")}
+        </div>
+      </div>`;
+    enlazarPestanas();
+    document.getElementById("cpCrear").addEventListener("click", async () => {
+      const concepto = document.getElementById("cpConcepto").value.trim();
+      const monto = Number(document.getElementById("cpMonto").value);
+      const msg = document.getElementById("cpMsg");
+      if (!concepto || !(monto > 0)) { msg.innerHTML = errBox("Escribe el concepto y un monto mayor a cero."); return; }
+      const r = await conProgreso("Creando cooperación…", () => sb.rpc("cooperacion_crear", { p_usuario_id: uid, p_concepto: concepto, p_monto: monto }));
+      if (r.error) { msg.innerHTML = errBox(traducirError(r.error)); return; }
+      aviso = okBox("Cooperación creada. Toca «Registrar pagos» para capturar los pagos de los alumnos.");
+      mostrar();
+    });
+    main.querySelectorAll(".coopAbrir").forEach(b => b.addEventListener("click", () => { coop = lista[Number(b.dataset.i)]; vista = "detalle"; aviso = ""; mostrar(); }));
+    main.querySelectorAll(".coopEstado").forEach(b => b.addEventListener("click", async () => {
+      const c = lista[Number(b.dataset.i)];
+      if (c.activa && !confirm(`¿Cerrar la cooperación «${c.concepto}»? Ya no se podrán registrar más pagos (puedes reabrirla después).`)) return;
+      const r = await conProgreso("Guardando…", () => sb.rpc("cooperacion_estado_fijar", { p_usuario_id: uid, p_cooperacion_id: c.id, p_activa: !c.activa }));
+      if (r.error) { aviso = errBox(traducirError(r.error)); } else aviso = "";
+      mostrar();
+    }));
+  }
+
+  // ----- Alumnos -----
+  async function pintarAlumnos() {
+    const { data, error } = await conProgreso("Cargando alumnos…", () => sb.rpc("alumnos_listar", { p_usuario_id: uid }));
+    if (error) { main.innerHTML = errBox(traducirError(error)); return; }
+    const lista = data || [];
+    main.innerHTML = `
+      <h2 class="text-lg font-bold mb-3" style="color:${COLOR}">Alumnos del grupo</h2>
+      <div class="max-w-2xl">
+        ${pestanas()}
+        ${aviso}
+        <div class="p-4 rounded-xl bg-white border mb-4" style="border-color:#E1DED5">
+          <p class="text-sm font-semibold mb-1" style="color:${COLOR}">Agregar alumnos</p>
+          <p class="text-xs mb-2" style="color:#6C7B8A">Escribe o pega la lista: un nombre por línea. Los nombres repetidos se omiten.</p>
+          <textarea id="alNombres" rows="5" placeholder="APELLIDOS Y NOMBRE&#10;APELLIDOS Y NOMBRE" class="w-full px-3 py-2 rounded-lg text-sm mb-2 outline-none border" style="border-color:#E1DED5"></textarea>
+          <div id="alMsg"></div>
+          <button id="alAgregar" class="px-3 py-1.5 rounded-lg text-sm font-bold text-white" style="background:${COLOR}">Agregar a la lista</button>
+        </div>
+        <p class="text-xs mb-2" style="color:#6C7B8A">${lista.length} alumno${lista.length === 1 ? "" : "s"} en la lista</p>
+        <div class="space-y-1">
+          ${lista.map((a, i) => `
+            <div class="flex items-center justify-between gap-2 p-2 rounded-lg bg-white border" style="border-color:#E1DED5">
+              <span class="text-sm" style="color:#1C2B3A">${esc(a.nombre)}</span>
+              <span class="flex gap-1">
+                <button class="alEditar px-2 py-1 rounded-lg text-xs font-semibold" data-i="${i}" style="background:#F4F1EB; color:${COLOR}">Editar</button>
+                <button class="alBaja px-2 py-1 rounded-lg text-xs font-semibold" data-i="${i}" style="background:#F5E4E1; color:#B5453A">Baja</button>
+              </span>
+            </div>`).join("")}
+        </div>
+      </div>`;
+    enlazarPestanas();
+    document.getElementById("alAgregar").addEventListener("click", async () => {
+      const txt = document.getElementById("alNombres").value;
+      if (!txt.trim()) { document.getElementById("alMsg").innerHTML = errBox("Escribe al menos un nombre."); return; }
+      const r = await conProgreso("Agregando alumnos…", () => sb.rpc("alumnos_agregar", { p_usuario_id: uid, p_nombres: txt }));
+      if (r.error) { document.getElementById("alMsg").innerHTML = errBox(traducirError(r.error)); return; }
+      aviso = okBox(`${r.data} alumno${r.data === 1 ? "" : "s"} agregado${r.data === 1 ? "" : "s"}.`);
+      mostrar();
+    });
+    main.querySelectorAll(".alEditar").forEach(b => b.addEventListener("click", async () => {
+      const a = lista[Number(b.dataset.i)];
+      const nuevo = prompt("Corregir el nombre del alumno:", a.nombre);
+      if (nuevo === null || !nuevo.trim() || nuevo.trim().toUpperCase() === a.nombre) return;
+      const r = await conProgreso("Guardando…", () => sb.rpc("alumno_editar", { p_usuario_id: uid, p_alumno_id: a.id, p_nombre: nuevo }));
+      aviso = r.error ? errBox(traducirError(r.error)) : okBox("Nombre actualizado.");
+      mostrar();
+    }));
+    main.querySelectorAll(".alBaja").forEach(b => b.addEventListener("click", async () => {
+      const a = lista[Number(b.dataset.i)];
+      if (!confirm(`¿Dar de baja a ${a.nombre}? Se quita de la lista; sus pagos anteriores se conservan.`)) return;
+      const r = await conProgreso("Guardando…", () => sb.rpc("alumno_baja", { p_usuario_id: uid, p_alumno_id: a.id }));
+      aviso = r.error ? errBox(traducirError(r.error)) : okBox("Alumno dado de baja.");
+      mostrar();
+    }));
+  }
+
+  // ----- Detalle de una cooperación: pagos por alumno -----
+  async function pintarDetalle() {
+    const y = window.scrollY;
+    const [ra, rp] = await conProgreso("Cargando pagos…", () => Promise.all([
+      sb.rpc("cooperacion_alumnos", { p_usuario_id: uid, p_cooperacion_id: coop.id }),
+      sb.rpc("cooperacion_pagos_listar", { p_usuario_id: uid, p_cooperacion_id: coop.id }),
+    ]));
+    if (ra.error || rp.error) { main.innerHTML = errBox(traducirError(ra.error || rp.error)); return; }
+    const alumnos = ra.data || [], pagos = rp.data || [];
+    const pend = pagos.filter(p => !p.enviado);
+    const totalPend = pend.reduce((s, p) => s + Number(p.monto), 0);
+    const nAlumnosPend = new Set(pend.map(p => p.alumno_id)).size;
+
+    main.innerHTML = `
+      <div class="max-w-2xl">
+        <button id="coopVolver" class="text-xs underline mb-2" style="color:${COLOR}">← Volver a cooperaciones</button>
+        <h2 class="text-lg font-bold" style="color:${COLOR}">${esc(coop.concepto)}</h2>
+        <p class="text-xs mb-3" style="color:#6C7B8A">Monto de la cooperación: ${dinero(coop.monto)} por alumno${coop.activa ? "" : " · CERRADA (solo consulta)"}</p>
+        ${aviso}
+        <label class="block text-xs font-semibold mb-1" style="color:#6C7B8A">Pagos registrados (${pagos.length})</label>
+        <select id="selPagos" class="w-full px-3 py-2 rounded-lg text-sm mb-4 outline-none border" style="border-color:#E1DED5">
+          <option value="">${pagos.length ? "Selecciona un pago para ver su detalle…" : "Aún no hay pagos"}</option>
+          ${pagos.map((p, i) => `<option value="${i}">Pago ${i + 1} · ${esc(p.alumno_nombre)} · ${dinero(p.monto)}${p.enviado ? " · enviado a caja" : " · por guardar"}</option>`).join("")}
+        </select>
+        <div class="space-y-1 mb-4">
+          ${alumnos.length === 0 ? `<p class="text-sm" style="color:#6C7B8A">Primero agrega a los alumnos en la pestaña «Alumnos».</p>` : alumnos.map((a, i) => `
+            <div class="flex items-center justify-between gap-2 p-2 rounded-lg bg-white border" style="border-color:#E1DED5">
+              <div class="min-w-0">
+                <p class="text-sm" style="color:#1C2B3A">${esc(a.nombre)}</p>
+                <p class="text-xs" style="color:${Number(a.total_pagado) > 0 ? "#3F7A5E" : "#6C7B8A"}">${Number(a.total_pagado) > 0 ? "Lleva " + dinero(a.total_pagado) : "Sin pagos"}${Number(a.por_guardar) > 0 ? " (por guardar " + dinero(a.por_guardar) + ")" : ""}</p>
+              </div>
+              ${coop.activa ? `<input type="number" step="0.01" min="0" inputmode="decimal" class="pagoInput px-2 py-1.5 rounded-lg text-sm outline-none border text-right" style="border-color:#E1DED5; width:6.5rem" placeholder="${Number(coop.monto).toFixed(2)}" data-i="${i}" />` : ""}
+            </div>`).join("")}
+        </div>
+        ${coop.activa ? `
+        <div class="sticky bottom-0 p-3 rounded-xl bg-white border" style="border-color:#E1DED5; box-shadow:0 -2px 8px rgba(0,0,0,0.08)">
+          <p class="text-sm mb-2" style="color:${COLOR}">Por guardar: <b>${dinero(totalPend)}</b> · ${pend.length} pago${pend.length === 1 ? "" : "s"} de ${nAlumnosPend} alumno${nAlumnosPend === 1 ? "" : "s"}</p>
+          <button id="btnGuardarCorte" ${pend.length ? "" : "disabled"} class="w-full py-2 rounded-lg text-sm font-bold text-white" style="background:${pend.length ? "#3F7A5E" : "#B9C3CC"}; ${pend.length ? "" : "cursor:not-allowed"}">Guardar pagos y enviar a caja chica</button>
+        </div>` : ""}
+      </div>`;
+    window.scrollTo(0, y);
+
+    document.getElementById("coopVolver").addEventListener("click", () => { vista = "cooperaciones"; aviso = ""; mostrar(); });
+
+    // Detalle de un pago en ventana flotante
+    document.getElementById("selPagos").addEventListener("change", async (e) => {
+      const idx = e.target.value; e.target.value = "";
+      if (idx === "") return;
+      const p = pagos[Number(idx)];
+      const r = await modalConfirmar({
+        titulo: `Pago ${Number(idx) + 1}`,
+        filas: [["Alumno", p.alumno_nombre], ["Fecha y hora", fechaHora(p.creado_en)], ["Monto", dinero(p.monto)], ["Estado", p.enviado ? "Enviado a caja chica" : "Por guardar"]],
+        soloInfo: true, extra: (!p.enviado && coop.activa) ? "Quitar pago" : null,
+      });
+      if (r === "extra") {
+        const q = await conProgreso("Quitando pago…", () => sb.rpc("cooperacion_pago_quitar", { p_usuario_id: uid, p_pago_id: p.id }));
+        aviso = q.error ? errBox(traducirError(q.error)) : okBox("Pago quitado.");
+        pintarDetalle();
+      }
+    });
+
+    // Captura de pagos: al salir de la caja de texto se pide confirmación
+    let ocupado = false;
+    main.querySelectorAll(".pagoInput").forEach(inp => inp.addEventListener("change", async () => {
+      if (ocupado) return;
+      const a = alumnos[Number(inp.dataset.i)];
+      const monto = Math.round(Number(inp.value) * 100) / 100;
+      if (!(monto > 0)) { inp.value = ""; return; }
+      ocupado = true;
+      const r = await modalConfirmar({ titulo: "¿Confirmas este pago?", filas: [["Alumno", a.nombre], ["Aporta", dinero(monto)], ["Concepto", coop.concepto]], ok: "Sí, registrar" });
+      if (r !== "ok") { inp.value = ""; ocupado = false; return; }
+      const q = await conProgreso("Registrando pago…", () => sb.rpc("cooperacion_pago_registrar", { p_usuario_id: uid, p_cooperacion_id: coop.id, p_alumno_id: a.alumno_id, p_monto: monto }));
+      ocupado = false;
+      aviso = q.error ? errBox(traducirError(q.error)) : "";
+      pintarDetalle();
+    }));
+
+    const btnCorte = document.getElementById("btnGuardarCorte");
+    if (btnCorte) btnCorte.addEventListener("click", async () => {
+      const r = await modalConfirmar({
+        titulo: "Guardar pagos y enviar a caja chica",
+        filas: [["Concepto", coop.concepto], ["Alumnos", String(nAlumnosPend)], ["Pagos", String(pend.length)], ["Total a ingresar", dinero(totalPend)]],
+        ok: "Sí, guardar",
+      });
+      if (r !== "ok") return;
+      const q = await conProgreso("Guardando pagos en caja chica…", () => sb.rpc("cooperacion_corte_guardar", { p_usuario_id: uid, p_cooperacion_id: coop.id }));
+      if (q.error) { aviso = errBox(traducirError(q.error)); pintarDetalle(); return; }
+      const t = q.data && q.data[0] ? Number(q.data[0].total) : totalPend;
+      aviso = okBox(`Listo. Se registró una entrada de ${dinero(t)} en tu caja chica por «${coop.concepto}», con el detalle de cada alumno en los comentarios.`);
+      pintarDetalle();
+    });
+  }
+
+  mostrar();
 }
 
 // ---------- Bitácora (solo Super Administrador) ----------
