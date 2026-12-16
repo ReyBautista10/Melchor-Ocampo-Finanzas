@@ -1586,7 +1586,12 @@ async function renderCooperaciones(main) {
         <div class="p-4 rounded-xl bg-white border mb-4" style="border-color:#E1DED5">
           <p class="text-sm font-semibold mb-2" style="color:${COLOR}">Nueva cooperación o cobro</p>
           <input id="cpConcepto" placeholder="Concepto (ej. Taquiza del convivio de fin de año)" class="w-full px-3 py-2 rounded-lg text-sm mb-2 outline-none border" style="border-color:#E1DED5" />
-          <input id="cpMonto" type="number" step="0.01" min="0" inputmode="decimal" placeholder="Monto por alumno" class="w-full px-3 py-2 rounded-lg text-sm mb-2 outline-none border" style="border-color:#E1DED5" />
+          <input id="cpMonto" type="number" step="0.01" min="0" inputmode="decimal" placeholder="Monto" class="w-full px-3 py-2 rounded-lg text-sm mb-2 outline-none border" style="border-color:#E1DED5" />
+          <select id="cpTipo" class="w-full px-3 py-2 rounded-lg text-sm mb-1 outline-none border" style="border-color:#E1DED5">
+            <option value="final">Tipo final: el monto es lo máximo que aporta cada alumno</option>
+            <option value="parcial">Tipo parcial: el monto es la cuota de cada pago (sin límite)</option>
+          </select>
+          <p id="cpTipoAyuda" class="text-xs mb-2" style="color:#6C7B8A"></p>
           <div id="cpMsg"></div>
           <button id="cpCrear" class="px-3 py-1.5 rounded-lg text-sm font-bold text-white" style="background:${COLOR}">Crear cooperación</button>
         </div>
@@ -1596,7 +1601,7 @@ async function renderCooperaciones(main) {
               <div class="flex items-start justify-between gap-2">
                 <div>
                   <p class="text-sm font-semibold" style="color:${COLOR}">${esc(c.concepto)}${c.activa ? "" : " · CERRADA"}</p>
-                  <p class="text-xs" style="color:#6C7B8A">Monto: ${dinero(c.monto)} por alumno</p>
+                  <p class="text-xs" style="color:#6C7B8A">${c.tipo === "parcial" ? "Parcial · cuota de " + dinero(c.monto) + " por pago (sin límite)" : "Final · " + dinero(c.monto) + " por alumno (máximo)"}</p>
                   <p class="text-xs" style="color:#3F7A5E">Enviado a caja chica: ${dinero(c.recaudado)}</p>
                   ${Number(c.por_guardar) > 0 ? `<p class="text-xs font-semibold" style="color:#8A6100">Por guardar: ${dinero(c.por_guardar)} (${c.pagos_por_guardar} pago${c.pagos_por_guardar === 1 ? "" : "s"})</p>` : ""}
                 </div>
@@ -1609,12 +1614,21 @@ async function renderCooperaciones(main) {
         </div>
       </div>`;
     enlazarPestanas();
+    const selTipo = document.getElementById("cpTipo");
+    const ayudaTipo = () => {
+      const parcial = selTipo.value === "parcial";
+      document.getElementById("cpTipoAyuda").textContent = parcial
+        ? "Ej. Pago de inglés, $10 por clase: se pueden recibir tantos pagos como se quiera. Si un alumno aporta $50, se registran 5 pagos de $10."
+        : "Ej. Taquiza de fin de año, $45: cada alumno puede aportar en uno o varios pagos, pero sin pasar de $45.";
+      document.getElementById("cpMonto").placeholder = parcial ? "Cuota de cada pago" : "Monto por alumno";
+    };
+    selTipo.addEventListener("change", ayudaTipo); ayudaTipo();
     document.getElementById("cpCrear").addEventListener("click", async () => {
       const concepto = document.getElementById("cpConcepto").value.trim();
       const monto = Number(document.getElementById("cpMonto").value);
       const msg = document.getElementById("cpMsg");
       if (!concepto || !(monto > 0)) { msg.innerHTML = errBox("Escribe el concepto y un monto mayor a cero."); return; }
-      const r = await conProgreso("Creando cooperación…", () => sb.rpc("cooperacion_crear", { p_usuario_id: uid, p_concepto: concepto, p_monto: monto }));
+      const r = await conProgreso("Creando cooperación…", () => sb.rpc("cooperacion_crear", { p_usuario_id: uid, p_concepto: concepto, p_monto: monto, p_tipo: selTipo.value }));
       if (r.error) { msg.innerHTML = errBox(traducirError(r.error)); return; }
       aviso = okBox("Cooperación creada. Toca «Registrar pagos» para capturar los pagos de los alumnos.");
       mostrar();
@@ -1693,6 +1707,7 @@ async function renderCooperaciones(main) {
     ]));
     if (ra.error || rp.error) { main.innerHTML = errBox(traducirError(ra.error || rp.error)); return; }
     const alumnos = ra.data || [], pagos = rp.data || [];
+    const parcial = coop.tipo === "parcial";
     const pend = pagos.filter(p => !p.enviado);
     const totalPend = pend.reduce((s, p) => s + Number(p.monto), 0);
     const nAlumnosPend = new Set(pend.map(p => p.alumno_id)).size;
@@ -1701,22 +1716,31 @@ async function renderCooperaciones(main) {
       <div class="max-w-2xl">
         <button id="coopVolver" class="text-xs underline mb-2" style="color:${COLOR}">← Volver a cooperaciones</button>
         <h2 class="text-lg font-bold" style="color:${COLOR}">${esc(coop.concepto)}</h2>
-        <p class="text-xs mb-3" style="color:#6C7B8A">Monto de la cooperación: ${dinero(coop.monto)} por alumno${coop.activa ? "" : " · CERRADA (solo consulta)"}</p>
+        <p class="text-xs mb-3" style="color:#6C7B8A">${parcial ? "Cooperación parcial · cuota de " + dinero(coop.monto) + " por pago (sin límite)" : "Cooperación final · " + dinero(coop.monto) + " por alumno (máximo)"}${coop.activa ? "" : " · CERRADA (solo consulta)"}</p>
         ${aviso}
-        <label class="block text-xs font-semibold mb-1" style="color:#6C7B8A">Pagos registrados (${pagos.length})</label>
-        <select id="selPagos" class="w-full px-3 py-2 rounded-lg text-sm mb-4 outline-none border" style="border-color:#E1DED5">
-          <option value="">${pagos.length ? "Selecciona un pago para ver su detalle…" : "Aún no hay pagos"}</option>
-          ${pagos.map((p, i) => `<option value="${i}">Pago ${i + 1} · ${esc(p.alumno_nombre)} · ${dinero(p.monto)}${p.enviado ? " · enviado a caja" : " · por guardar"}</option>`).join("")}
-        </select>
-        <div class="space-y-1 mb-4">
-          ${alumnos.length === 0 ? `<p class="text-sm" style="color:#6C7B8A">Primero agrega a los alumnos en la pestaña «Alumnos».</p>` : alumnos.map((a, i) => `
-            <div class="flex items-center justify-between gap-2 p-2 rounded-lg bg-white border" style="border-color:#E1DED5">
-              <div class="min-w-0">
-                <p class="text-sm" style="color:#1C2B3A">${esc(a.nombre)}</p>
-                <p class="text-xs" style="color:${Number(a.total_pagado) > 0 ? "#3F7A5E" : "#6C7B8A"}">${Number(a.total_pagado) > 0 ? "Lleva " + dinero(a.total_pagado) : "Sin pagos"}${Number(a.por_guardar) > 0 ? " (por guardar " + dinero(a.por_guardar) + ")" : ""}</p>
+        <div class="space-y-2 mb-4">
+          ${alumnos.length === 0 ? `<p class="text-sm" style="color:#6C7B8A">Primero agrega a los alumnos en la pestaña «Alumnos».</p>` : alumnos.map((a, i) => {
+            const mios = pagos.filter(p => p.alumno_id === a.alumno_id);
+            const falta = Math.max(0, Number(coop.monto) - Number(a.total_pagado));
+            const completo = !parcial && falta <= 0.004;
+            const estado = Number(a.total_pagado) > 0
+              ? "Lleva " + dinero(a.total_pagado) + (parcial ? "" : (completo ? " · ✓ completo" : " · falta " + dinero(falta))) + (Number(a.por_guardar) > 0 ? " (por guardar " + dinero(a.por_guardar) + ")" : "")
+              : "Sin pagos";
+            return `
+            <div class="p-2 rounded-lg bg-white border" style="border-color:#E1DED5">
+              <div class="flex items-center justify-between gap-2">
+                <div class="min-w-0">
+                  <p class="text-sm" style="color:#1C2B3A">${esc(a.nombre)}</p>
+                  <p class="text-xs" style="color:${Number(a.total_pagado) > 0 ? "#3F7A5E" : "#6C7B8A"}">${estado}</p>
+                </div>
+                ${coop.activa && !completo ? `<input type="number" step="0.01" min="0" inputmode="decimal" class="pagoInput px-2 py-1.5 rounded-lg text-sm outline-none border text-right" style="border-color:#E1DED5; width:6.5rem" placeholder="${(parcial ? Number(coop.monto) : falta).toFixed(2)}" data-i="${i}" />` : ""}
               </div>
-              ${coop.activa ? `<input type="number" step="0.01" min="0" inputmode="decimal" class="pagoInput px-2 py-1.5 rounded-lg text-sm outline-none border text-right" style="border-color:#E1DED5; width:6.5rem" placeholder="${Number(coop.monto).toFixed(2)}" data-i="${i}" />` : ""}
-            </div>`).join("")}
+              ${mios.length ? `
+              <select class="selPagosAlumno w-full mt-2 px-2 py-1.5 rounded-lg text-xs outline-none border" style="border-color:#E1DED5; background:#FAF8F3" data-a="${a.alumno_id}">
+                <option value="">Pagos de este alumno (${mios.length})…</option>
+                ${mios.map((p, k) => `<option value="${k}">Pago ${p.numero} · ${dinero(p.monto)} · ${fechaHora(p.creado_en)}${p.enviado ? " · enviado" : " · por guardar"}</option>`).join("")}
+              </select>` : ""}
+            </div>`; }).join("")}
         </div>
         ${coop.activa ? `
         <div class="sticky bottom-0 p-3 rounded-xl bg-white border" style="border-color:#E1DED5; box-shadow:0 -2px 8px rgba(0,0,0,0.08)">
@@ -1729,12 +1753,12 @@ async function renderCooperaciones(main) {
     document.getElementById("coopVolver").addEventListener("click", () => { vista = "cooperaciones"; aviso = ""; mostrar(); });
 
     // Detalle de un pago en ventana flotante
-    document.getElementById("selPagos").addEventListener("change", async (e) => {
+    main.querySelectorAll(".selPagosAlumno").forEach(sel => sel.addEventListener("change", async (e) => {
       const idx = e.target.value; e.target.value = "";
       if (idx === "") return;
-      const p = pagos[Number(idx)];
+      const p = pagos.filter(x => x.alumno_id === sel.dataset.a)[Number(idx)];
       const r = await modalConfirmar({
-        titulo: `Pago ${Number(idx) + 1}`,
+        titulo: `Pago ${p.numero}`,
         filas: [["Alumno", p.alumno_nombre], ["Fecha y hora", fechaHora(p.creado_en)], ["Monto", dinero(p.monto)], ["Estado", p.enviado ? "Enviado a caja chica" : "Por guardar"]],
         soloInfo: true, extra: (!p.enviado && coop.activa) ? "Quitar pago" : null,
       });
@@ -1743,7 +1767,7 @@ async function renderCooperaciones(main) {
         aviso = q.error ? errBox(traducirError(q.error)) : okBox("Pago quitado.");
         pintarDetalle();
       }
-    });
+    }));
 
     // Captura de pagos: al salir de la caja de texto se pide confirmación
     let ocupado = false;
@@ -1752,8 +1776,26 @@ async function renderCooperaciones(main) {
       const a = alumnos[Number(inp.dataset.i)];
       const monto = Math.round(Number(inp.value) * 100) / 100;
       if (!(monto > 0)) { inp.value = ""; return; }
+      const cuota = Number(coop.monto);
+      let detallePagos = null;
+      if (parcial) {
+        const n = Math.round(monto / cuota);
+        if (n < 1 || Math.abs(n * cuota - monto) > 0.004) {
+          aviso = errBox(`En esta cooperación cada pago es de ${dinero(cuota)}. El monto debe ser múltiplo de esa cuota (${dinero(cuota)}, ${dinero(cuota * 2)}, ${dinero(cuota * 3)}…).`);
+          inp.value = ""; pintarDetalle(); return;
+        }
+        const ya = pagos.filter(p => p.alumno_id === a.alumno_id).length;
+        detallePagos = n === 1 ? `Pago ${ya + 1}` : `${n} pagos de ${dinero(cuota)} (Pago ${ya + 1} al Pago ${ya + n})`;
+      } else {
+        const falta = cuota - Number(a.total_pagado);
+        if (monto > falta + 0.004) {
+          aviso = errBox(falta <= 0.004 ? "Este alumno ya completó su cooperación." : `Este alumno ya lleva ${dinero(a.total_pagado)} de ${dinero(cuota)}. Solo puede aportar ${dinero(falta)} más.`);
+          inp.value = ""; pintarDetalle(); return;
+        }
+        detallePagos = `Pago ${pagos.filter(p => p.alumno_id === a.alumno_id).length + 1}`;
+      }
       ocupado = true;
-      const r = await modalConfirmar({ titulo: "¿Confirmas este pago?", filas: [["Alumno", a.nombre], ["Aporta", dinero(monto)], ["Concepto", coop.concepto]], ok: "Sí, registrar" });
+      const r = await modalConfirmar({ titulo: "¿Confirmas este pago?", filas: [["Alumno", a.nombre], ["Aporta", dinero(monto)], ["Se registra como", detallePagos], ["Concepto", coop.concepto]], ok: "Sí, registrar" });
       if (r !== "ok") { inp.value = ""; ocupado = false; return; }
       const q = await conProgreso("Registrando pago…", () => sb.rpc("cooperacion_pago_registrar", { p_usuario_id: uid, p_cooperacion_id: coop.id, p_alumno_id: a.alumno_id, p_monto: monto }));
       ocupado = false;
