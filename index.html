@@ -1567,6 +1567,14 @@ async function renderCooperaciones(main) {
     </div>`;
   const enlazarPestanas = () => main.querySelectorAll(".pestanaCoop").forEach(b => b.addEventListener("click", () => { vista = b.dataset.v; aviso = ""; mostrar(); }));
 
+  // Nombres de alumnos: MAYÚSCULAS, sin acentos y sin signos (solo A-Z, Ñ y espacios)
+  const limpiarNombres = (txt) => String(txt || "").toUpperCase().replace(/[-_\/]/g, " ").replace(/Ñ/g, "\u0001")
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\u0001/g, "Ñ").replace(/[^A-ZÑ \n\r]/g, "");
+  const limpiarNombresEnVivo = (el) => {
+    const pos = el.selectionStart, antes = limpiarNombres(el.value.slice(0, pos)), todo = limpiarNombres(el.value);
+    if (todo !== el.value) { el.value = todo; try { el.setSelectionRange(antes.length, antes.length); } catch (e) {} }
+  };
+
   // Semáforo: verde = completo, amarillo = incompleto, rojo = sin aportar.
   // En cooperaciones parciales no hay total que completar: verde = ya aportó, rojo = sin aportar.
   const SEM = { verde: ["#3F7A5E", "#E3F1E9"], amarillo: ["#8A6100", "#FDF1D2"], rojo: ["#B5453A", "#F8E1DE"] };
@@ -1679,8 +1687,8 @@ async function renderCooperaciones(main) {
         ${aviso}
         <div class="p-4 rounded-xl bg-white border mb-4" style="border-color:#E1DED5">
           <p class="text-sm font-semibold mb-1" style="color:${COLOR}">Agregar alumnos</p>
-          <p class="text-xs mb-2" style="color:#6C7B8A">Escribe o pega la lista: un nombre por línea. Los nombres repetidos se omiten.</p>
-          <textarea id="alNombres" rows="5" placeholder="APELLIDOS Y NOMBRE&#10;APELLIDOS Y NOMBRE" class="w-full px-3 py-2 rounded-lg text-sm mb-2 outline-none border" style="border-color:#E1DED5"></textarea>
+          <p class="text-xs mb-2" style="color:#6C7B8A">Escribe o pega la lista: un nombre por línea. Se guardan en MAYÚSCULAS, sin acentos ni signos. Los nombres repetidos se omiten.</p>
+          <textarea id="alNombres" rows="5" autocapitalize="characters" spellcheck="false" placeholder="APELLIDOS Y NOMBRE&#10;APELLIDOS Y NOMBRE" class="w-full px-3 py-2 rounded-lg text-sm mb-2 outline-none border uppercase" style="border-color:#E1DED5"></textarea>
           <div id="alMsg"></div>
           <button id="alAgregar" class="px-3 py-1.5 rounded-lg text-sm font-bold text-white" style="background:${COLOR}">Agregar a la lista</button>
         </div>
@@ -1697,8 +1705,10 @@ async function renderCooperaciones(main) {
         </div>
       </div>`;
     enlazarPestanas();
+    const cajaNombres = document.getElementById("alNombres");
+    cajaNombres.addEventListener("input", () => limpiarNombresEnVivo(cajaNombres));
     document.getElementById("alAgregar").addEventListener("click", async () => {
-      const txt = document.getElementById("alNombres").value;
+      const txt = limpiarNombres(cajaNombres.value);
       if (!txt.trim()) { document.getElementById("alMsg").innerHTML = errBox("Escribe al menos un nombre."); return; }
       const r = await conProgreso("Agregando alumnos…", () => sb.rpc("alumnos_agregar", { p_usuario_id: uid, p_nombres: txt }));
       if (r.error) { document.getElementById("alMsg").innerHTML = errBox(traducirError(r.error)); return; }
@@ -1707,8 +1717,10 @@ async function renderCooperaciones(main) {
     });
     main.querySelectorAll(".alEditar").forEach(b => b.addEventListener("click", async () => {
       const a = lista[Number(b.dataset.i)];
-      const nuevo = prompt("Corregir el nombre del alumno:", a.nombre);
-      if (nuevo === null || !nuevo.trim() || nuevo.trim().toUpperCase() === a.nombre) return;
+      const crudo = prompt("Corregir el nombre del alumno (MAYÚSCULAS, sin acentos ni signos):", a.nombre);
+      if (crudo === null) return;
+      const nuevo = limpiarNombres(crudo).replace(/\s+/g, " ").trim();
+      if (!nuevo || nuevo === a.nombre) return;
       const r = await conProgreso("Guardando…", () => sb.rpc("alumno_editar", { p_usuario_id: uid, p_alumno_id: a.id, p_nombre: nuevo }));
       aviso = r.error ? errBox(traducirError(r.error)) : okBox("Nombre actualizado.");
       mostrar();
